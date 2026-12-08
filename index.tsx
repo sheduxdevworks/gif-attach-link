@@ -3,7 +3,7 @@ import definePlugin, { OptionType, PluginNative } from "@utils/types";
 import { CloudUpload as TCloudUpload } from "@vencord/discord-types";
 import { CloudUploadPlatform } from "@vencord/discord-types/enums";
 import { findByPropsLazy, findLazy } from "@webpack";
-import { ChannelStore, GuildChannelStore, GuildStore, showToast, useState } from "@webpack/common";
+import { ChannelStore, GuildChannelStore, GuildStore, RestAPI, showToast, useState } from "@webpack/common";
 
 const CloudUpload: typeof TCloudUpload = findLazy(m => m.prototype?.trackUploadFinished);
 const MessageActions = findByPropsLazy("sendMessage", "editMessage");
@@ -181,7 +181,20 @@ const mediaByLink = new Map<string, string>();
 async function makeUpload(url: string, channelId: string) {
     const media = mediaByLink.get(url);
     log("resolve", url, "->", media ?? "(page)");
-    const { data, type } = await Native.fetchGif(media ?? url, !!media);
+    const target = (media ?? url).replace(/&+$/, "");
+    let res;
+    try {
+        res = await Native.fetchGif(target, !!media);
+    } catch (e) {
+        // Discord CDN links are signed and expire (404/403), ask Discord for a fresh signature
+        if (!/discordapp\.(com|net)\/attachments\//.test(target) || !/HTTP 40[34]/.test(String(e))) throw e;
+        const r = await RestAPI.post({ url: "/attachments/refresh-urls", body: { attachment_urls: [target] } });
+        const fresh = r.body?.refreshed_urls?.[0]?.refreshed;
+        log("refreshed expired cdn url", !!fresh);
+        if (!fresh) throw e;
+        res = await Native.fetchGif(fresh, false);
+    }
+    const { data, type } = res;
     const ext = type.includes("png") ? "png" : type.includes("webp") ? "webp" : type.includes("mp4") ? "mp4" : "gif";
     const file = new File([data], "gif." + ext, { type });
     log("downloaded", type, data.byteLength);
